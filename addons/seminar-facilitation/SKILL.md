@@ -5,7 +5,7 @@ display_name_en: Course Seminar Facilitation
 description: 为教师准备项目汇报、答辩或议题讨论的议程、分层追问、控场话术、记录小结及会后评议。按实际组数和时长核算，基于教师提供的材料与发言整理；不承担自动听会或多人实时研讨台。
 description_zh: 项目答辩与议题讨论的时间安排、追问、主持手卡和证据小结。
 description_en: Prepare teacher-led seminar agendas, probing questions, facilitation cards, and evidence-grounded summaries from supplied records.
-version: 1.6.0
+version: 1.6.1
 author: 人工智能概论课程组
 examples_zh:
   - 为8组项目中期汇报安排90分钟议程，附每组追问和主持手卡。

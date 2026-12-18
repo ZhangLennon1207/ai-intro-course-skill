@@ -16,8 +16,11 @@ import math
 import os
 import re
 import sys
+import tempfile
+from pathlib import Path
 
 from lxml import etree
+import deck_editions
 import envcheck  # noqa: E402  同目录依赖自检，缺库时给人话
 envcheck.ensure()
 
@@ -928,12 +931,19 @@ def slide_spine(prs, spec, theme, meta):
     return s
 
 
-def slide_recall(prs, spec, theme, meta):
-    """回问页：讲到一半停下来问，先让人自己想，再给答案。
+def recall_size(text, width, height, largest, smallest, field):
+    """Do not silently overflow a long paragraph or shrink a projection to footnote size."""
+    if width <= 0 or height <= 0:
+        raise ValueError("模板的提问区域不足，请调整正文区。")
+    size = fit_size(text, width, height, largest, smallest, line_factor=1.5)
+    lines = sum(max(1, math.ceil(text_width_units(s) * size / (width * 72))) for s in text.split("\n"))
+    if lines * size * 1.5 > height * 72 + 0.01:
+        raise ValueError(f"回问页的{field}超出可读范围，请精简投屏文字并将完整说明保留在教师稿。")
+    return size
 
-    这是「间隔复现」唯一能落进 PPT 的形式。没有这一页，一节课就是连续投喂，
-    学生全程没有一处需要自己回想——下了课自然记不住。
-    """
+
+def slide_recall(prs, spec, theme, meta):
+    """给学生留出思考时间。讲评页单独为答案预留最多三行。"""
     s = new_content_slide(prs, theme)
     # 页头只留章节标签：这句话本身就是全页主角，画进卡片里，
     # 再在页头用同一句当标题就成了上下各一遍
@@ -945,30 +955,32 @@ def slide_recall(prs, spec, theme, meta):
     bottom = body_bottom(prs, theme)
     answer = str(spec.get("answer") or "").strip()
     hint = str(spec.get("hint") or "").strip()
-    # 卡片不拉满正文区。之前 card_h = bottom - top - 1.0 会让卡片吃掉整页，
-    # 提示被挤到底边、答案紧贴卡片下沿，看起来像"文字掉出卡片"。
-    # 现在按内容给固定高度，整块（卡片 + 答案）在正文区垂直居中，
-    # 卡片上下都有呼吸，答案独立成一段。
     avail = bottom - top
-    card_h = min(3.30, max(2.40, avail * 0.62))
-    ans_h = 0.86 if answer else 0.0
-    block_h = card_h + (0.34 + ans_h if answer else 0.0)
+    ans_h = min(1.50, avail * 0.34) if answer else 0
+    reserve = 0.36 + ans_h if answer else 0
+    card_h = min(3.30, avail * 0.62, avail - reserve - 0.12)
+    block_h = card_h + reserve
     y = top + max(0.06, (avail - block_h) / 2)
     add_rect(s, cx, y, cw, card_h, theme["accent_light"], rounded=0.06)
-    # 提问在卡片里占中上位置，把底部 0.7 留给提示，避免两者贴在一起
-    add_text(s, cx + 0.45, y + 0.12, cw - 0.9, card_h - 0.78,
-             str(spec.get("title") or ""), 25, theme["text"], True,
+    question = str(spec.get("title") or "")
+    q_height = card_h - (0.99 if hint else 0.24)
+    q_size = recall_size(question, cw - 1.0, q_height, 28, 18, "题干")
+    add_text(s, cx + 0.45, y + 0.12, cw - 0.9, q_height,
+             question, q_size, theme["text"], True,
              align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE,
-             font=theme["major"], line_spacing=1.3)
+             font=theme["major"], line_spacing=1.12, space_after=0)
     if hint:
-        add_text(s, cx + 0.45, y + card_h - 0.62, cw - 0.9, 0.3, hint, 12,
-                 theme["muted"], False, align=PP_ALIGN.CENTER, font=theme["minor"])
+        hint_size = recall_size(hint, cw - 1.0, 0.65, 18, 14, "提示")
+        add_text(s, cx + 0.45, y + card_h - 0.82, cw - 0.9, 0.65, hint, hint_size,
+                 theme["muted"], False, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE,
+                 font=theme["minor"], line_spacing=1.1, space_after=0)
     if answer:
-        add_line(s, cx, y + card_h + 0.26, cw, "D9D9D9", 1.0)
-        add_text(s, cx, y + card_h + 0.38, 0.9, 0.3, "答案", 12, theme["accent"], True,
-                 font=theme["major"])
-        add_text(s, cx + 0.72, y + card_h + 0.36, cw - 0.72, 0.62, answer, 15,
-                 theme["muted"], False, font=theme["minor"], line_spacing=1.2)
+        ans_top = y + card_h + 0.36
+        ans_size = recall_size(answer, cw - 1.15, ans_h, 24, 18, "讲评")
+        add_text(s, cx, ans_top, 0.84, ans_h, "答案", 22, theme["accent"], True,
+                 font=theme["major"], line_spacing=1.1, space_after=0)
+        add_text(s, cx + 1.0, ans_top, cw - 1.0, ans_h, answer, ans_size,
+                 theme["text"], False, font=theme["minor"], line_spacing=1.1, space_after=0)
     return s
 
 
@@ -1011,14 +1023,35 @@ def _resolve_images(sb, sb_path):
 
 
 def build(storyboard_path, out_path, template_path=None, do_check=False, mode=None,
-          profile_path=None, strict=False):
-    do_check = do_check or strict
+          profile_path=None, strict=False, edition="teacher"):
+    """Stage the PPTX until all required checks succeed. Keep earlier edits intact."""
+    target = Path(out_path)
+    if target.exists() or target.is_symlink():
+        raise ValueError("输出文件已存在，请另存新版，保留原稿")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".course-deck-", dir=target.parent) as stage:
+        draft = Path(stage) / "draft.pptx"
+        _render(storyboard_path, str(draft), template_path, do_check, mode, profile_path, strict, edition)
+        if os.name == "nt":
+            # On Windows rename refuses a destination created during generation.
+            draft.rename(target)
+        else:
+            os.link(draft, target)
+    print(f"[ok] 已另存 {target}（{edition}）")
+    if edition == "student":
+        print("已检查分发文件结构。交付前请复核图像、题干、图注及改写后的提示是否透露答案。")
+    return out_path
+
+
+def _render(storyboard_path, out_path, template_path, do_check, mode, profile_path, strict, edition):
+    do_check = do_check or strict or edition == "student"
     output_key = os.path.normcase(os.path.realpath(out_path))
     if output_key in {os.path.normcase(os.path.realpath(path))
                       for path in (storyboard_path, template_path or DEFAULT_TEMPLATE)}:
         raise ValueError("输出不能覆盖故事板或模板原件")
     with open(storyboard_path, encoding="utf-8") as f:
-        sb = json.load(f)
+        original = json.load(f)
+    sb = deck_editions.prepare(original, edition)
     _resolve_images(sb, storyboard_path)
     meta = sb.get("meta", {})
     # 故事板自己声明的模式，用来跟命令行传进来的比对：两者不一致时产出会「标一种、实际另一种」
@@ -1090,6 +1123,8 @@ def build(storyboard_path, out_path, template_path=None, do_check=False, mode=No
     if meta.get("title_align"):
         theme["title_align"] = meta["title_align"]
     strip_slides(prs)
+    if edition == "student":
+        deck_editions.clean_template(prs)
 
     body = [s for s in slides if s.get("type") not in ("cover", "end")]
     total = len(slides)
@@ -1117,13 +1152,15 @@ def build(storyboard_path, out_path, template_path=None, do_check=False, mode=No
     except PermissionError:
         sys.exit(f"[错误] 写不进 {out_path}：文件正被其他程序占用（PowerPoint / 预览面板）。\n"
                  f"       关掉它再跑，或先输出到另一个文件名。")
-    print(f"[ok] 已生成 {out_path}｜{total} 页｜模式={meta['_mode']} "
+    if edition == "student":
+        deck_editions.audit_student(out_path, original)
+    print(f"[生成] {total} 页｜模式={meta['_mode']} "
           f"{meta['_style']['name']}｜模板={os.path.basename(tpl)}"
           f"{'｜画像=' + os.path.basename(profile_path) if profile_path else ''}｜"
           f"字体={theme['major']}｜主色=#{theme['accent']}")
     if do_check:
         issues = check(out_path, slides, meta["_style"], profile=prof,
-                       mode=meta["_mode"], declared_mode=declared, extra={"sb": sb})
+                       mode=meta["_mode"], declared_mode=declared, extra={"sb": sb, "edition": edition})
         # 页数达标 ≠ 内容覆盖。结构性检查过了但知识点漏了一半，是返工成本最高的一种，
         # 所以在同一条 --check 里顺带跑覆盖度，不给"忘了单独跑一次"留口子。
         leak = 0
@@ -1132,7 +1169,7 @@ def build(storyboard_path, out_path, template_path=None, do_check=False, mode=No
             try:
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                 import coverage_check
-                rep = coverage_check.check(storyboard_path, out_path, quiet=True, strict=True)
+                rep = coverage_check.check(sb, out_path, quiet=True, strict=True)
                 leak = 1 if rep else 0
             except Exception as exc:            # 覆盖度出问题不该让成品生成失败
                 print(f"[覆盖度] 检查未能完成：{exc}")
@@ -1199,7 +1236,7 @@ def _walk_text(obj, skip=("image", "note", "placeholder")):
             yield from _walk_text(v, skip)
 
 
-def page_type_issues(sp, i, style):
+def page_type_issues(sp, i, style, needs_answer=True):
     """逐页查页型硬规则。只报能改的问题，不报风格偏好。"""
     out = []
     t = sp.get("type", "bullets")
@@ -1271,8 +1308,10 @@ def page_type_issues(sp, i, style):
             out.append(f"第 {i} 页 spine 没写 mnemonic：这条线很好，但没给一句能背下来的话，"
                        f"它就是一张流程图")
     elif t == "recall":
-        if not str(sp.get("answer") or "").strip():
-            out.append(f"第 {i} 页回问没有 answer：问了不揭晓，学生记住的是自己的错答案")
+        if not str(sp.get("title") or "").strip():
+            out.append(f"第 {i} 页缺少题干，请把要学生回答的问题写在 title。")
+        if needs_answer and not str(sp.get("answer") or "").strip():
+            out.append(f"第 {i} 页缺少讲评内容，请补充 answer。")
         if text_width_units(str(sp.get("title") or "")) > 30:
             out.append(f"第 {i} 页回问 {text_width_units(str(sp.get('title'))):.0f} 字宽："
                        f"投影上超过两行就不像一句话了")
@@ -1404,7 +1443,12 @@ def check(path, specs, style=None, profile=None, mode=None, declared_mode=None, 
         # 回问页的标题就是那句提问，本来就长；它另有 30 字宽的单独上限
         if text_width_units(title) > 26 and sp.get("type") != "recall":
             issues.append(f"第 {i} 页标题约{text_width_units(title):.0f}字宽，建议拆分或调整布局：{title[:16]}…")
-        issues.extend(page_type_issues(sp, i, style))
+        edition = extra.get("edition", "teacher")
+        reveal_follows = (edition == "classroom" and i < len(specs)
+                          and specs[i].get("type") == "recall"
+                          and specs[i].get("title") == sp.get("title")
+                          and bool(specs[i].get("answer")))
+        issues.extend(page_type_issues(sp, i, style, needs_answer=edition != "student" and not reveal_follows))
         if ((extra.get("sb") or {}).get("meta") or {}).get("enforce_depth_preset"):
             issues.extend(depth_issues(sp, i, mode, allow_formula=i in allowed_formula))
 
@@ -1543,11 +1587,17 @@ if __name__ == "__main__":
     ap.add_argument("--profile", default=None,
                     help="版式画像 json（inspect_template.py 产出）。给教师模板时配套使用")
     ap.add_argument("--check", action="store_true")
+    editions = ap.add_mutually_exclusive_group()
+    editions.add_argument("--student", action="store_true", help="生成学生分发稿，移除答案和备注")
+    editions.add_argument("--classroom", action="store_true", help="投屏时先提问，下一页再讲评")
     ap.add_argument("--strict", action="store_true",
                     help="自检发现问题时以退出码 1 结束（给批量跑和 CI 用）")
     args = ap.parse_args()
     if args.profile and not args.template:
         sys.exit("[错误] --profile 需要配合 --template 使用：底色/版式来自模板文件，"
                  "画像只提供几何与配色")
-    build(args.storyboard, args.out, args.template, args.check, args.mode, args.profile,
-          strict=args.strict)
+    try:
+        build(args.storyboard, args.out, args.template, args.check, args.mode, args.profile,
+              strict=args.strict, edition="student" if args.student else "classroom" if args.classroom else "teacher")
+    except (ValueError, OSError) as exc:
+        sys.exit(f"[错误] {exc}")

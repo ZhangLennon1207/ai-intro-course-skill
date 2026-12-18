@@ -180,7 +180,7 @@ def archive(name: str, root: str, files: dict[str, bytes]) -> dict:
     dest = DIST / name
     with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as bundle:
         for rel, data in sorted(files.items()):
-            info = zipfile.ZipInfo(f'{root}/{rel}', (2026, 11, 22, 0, 0, 0))
+            info = zipfile.ZipInfo(f'{root}/{rel}', (2026, 12, 16, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
             bundle.writestr(info, data)
@@ -299,6 +299,13 @@ def build() -> dict:
         'runtime_skill_sha256': runtime_record['sha256'],
         'native_team_archive': 'assets/packages/' + team_record['name'],
         'native_team_sha256': team_record['sha256']
+    }
+    plan['checks'] = {
+        'verify_unpacked_files_before_install': True,
+        'verify_native_archives_before_import': True,
+        'materials_config': '.codebuddy/private/ai-intro-course/materials.local.json',
+        'student_deck_flag': '--student',
+        'classroom_deck_flag': '--classroom',
     }
     setup = read_files(SETUP)
     setup.update({'assets/course-suite/' + k: v for k, v in payload.items()})

@@ -1,7 +1,7 @@
 {
   "name": "ai-intro-course-team",
   "expertType": "team",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Six specialists coordinate course preparation, assessment and evidence-based project seminar facilitation.",
   "author": {"name": "人工智能概论课程组", "email": "240676751+ZhangLennon1207@users.noreply.github.com"},
   "homepage": "https://github.com/ZhangLennon1207/ai-intro-course-skill",

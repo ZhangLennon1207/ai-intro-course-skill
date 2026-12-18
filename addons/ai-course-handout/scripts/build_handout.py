@@ -7,7 +7,7 @@
     python build_handout.py 讲义源.json -o out/讲义_学生版.docx --student
     python build_handout.py 讲义源.json --check --strict      # 只查不生成
 
-讲义源结构见 assets/sample-handout.json。五段缺一段即报错，不静默补空。
+完整讲义见 assets/sample-handout.json。短练习单见 assets/sample-worksheet.json。
 """
 from __future__ import annotations
 
@@ -46,10 +46,11 @@ def load(path: str | Path) -> dict:
 
 
 # ---------- 自检 ----------
-def check(src: dict, table=None) -> list[tuple[str, str, str]]:
+def check(src: dict, table=None, student=False) -> list[tuple[str, str, str]]:
     """返回 [(级别, 位置, 说明)]，级别 error / warn。"""
     issues: list[tuple[str, str, str]] = []
     meta = src.get("meta") or {}
+    worksheet = meta.get("kind") == "worksheet"
     for k in ("course", "chapter"):
         if not str(meta.get(k, "")).strip():
             issues.append(("error", "meta", f"缺 {k}，讲义封面无法标注"))
@@ -57,18 +58,50 @@ def check(src: dict, table=None) -> list[tuple[str, str, str]]:
         issues.append(("warn", "meta", "没写目标读者（专业门类/先修），难度无法复核"))
 
     sections = src.get("sections") or []
+    if student and sections and all(sec.get("teacher_only") for sec in sections):
+        issues.append(("error", "sections", "所有节均为教师专用，无法生成学生文件"))
+        return issues
     if not sections:
         issues.append(("error", "sections", "一节都没有"))
         return issues
 
     seen: set[str] = set()
     for i, sec in enumerate(sections, 1):
+        if student and sec.get("teacher_only"):
+            continue
         loc = f"第{i}节《{sec.get('title', '无标题')}》"
         if not str(sec.get("title", "")).strip():
             issues.append(("error", loc, "缺节标题"))
         if sec.get("title") in seen:
             issues.append(("warn", loc, "节标题重复，读目录会分不清"))
         seen.add(sec.get("title"))
+
+        if worksheet:
+            if not str(sec.get("task") or "").strip():
+                issues.append(("error", loc, "缺少学生要完成的任务"))
+            materials = sec.get("materials") or []
+            if not isinstance(materials, list) or any(not isinstance(m, str) or not m.strip() for m in materials):
+                issues.append(("error", loc, "materials 应为非空文本组成的列表"))
+            questions = sec.get("exercises") or []
+            if (not isinstance(questions, list) or not questions
+                    or not all(isinstance(q, dict) for q in questions)):
+                issues.append(("error", loc, "练习单缺少题目"))
+                continue
+            if student and not sec.get("teacher_only") and all(q.get("teacher_only") for q in questions):
+                issues.append(("error", loc, "学生练习单需要至少一道可分发的题目"))
+            used = set()
+            for j, question in enumerate(questions, 1):
+                if student and question.get("teacher_only"):
+                    continue
+                label = str(question.get("id", j)).strip() if question.get("id", j) is not None else ""
+                if not label or label in used:
+                    issues.append(("error", loc, f"第 {j} 题题号为空或重复"))
+                used.add(label)
+                if not str(question.get("q") or "").strip():
+                    issues.append(("error", loc, f"第 {j} 题缺少题干"))
+                if not student and not str(question.get("answer") or "").strip():
+                    issues.append(("error", loc, f"第 {j} 题缺少教师参考答案"))
+            continue
 
         # 1 一句话结论
         if not str(sec.get("conclusion", "")).strip():
@@ -116,7 +149,7 @@ def check(src: dict, table=None) -> list[tuple[str, str, str]]:
                 lv.add(level)
             if not str(q.get("q", "")).strip():
                 issues.append(("error", loc, f"练习{j} 题干为空"))
-            if not str(q.get("answer", "")).strip():
+            if not student and not str(q.get("answer", "")).strip():
                 issues.append(("error", loc, f"练习{j} 没有答案要点"))
         if exs2 and len(lv) < 2:
             issues.append(("warn", loc, "练习只覆盖 1 个层次，补一题复述/应用/辨析"))
@@ -138,19 +171,31 @@ def check(src: dict, table=None) -> list[tuple[str, str, str]]:
         issues.append(("warn", "知识点编码", "未提供项目编码表，保留输入名称与编号，不自动套用包内示例"))
 
     # 全篇级
-    if not (src.get("references") or []):
+    if not worksheet and not (src.get("references") or []):
         issues.append(("warn", "封面", "缺整体来源对照表（章节号 -> 页码/标题）"))
-    if not str(meta.get("textbook", "")).strip():
+    if not worksheet and not str(meta.get("textbook", "")).strip():
         issues.append(("warn", "meta", "未写教材版本，请按实际使用的资料核对来源"))
-    # 脱敏：扫将要交付的全文（教材署名豁免）
-    for kind, val in deid.scan(json.dumps(src, ensure_ascii=False)):
+    # Check the fields which will actually be distributed. A private source
+    # should neither appear in the copy nor block a clean student worksheet.
+    if student and any(level == "error" for level, _, _ in issues):
+        return issues
+    visible = to_markdown(src, True) if student else json.dumps(src, ensure_ascii=False)
+    if student:
+        normalized = re.sub(r"\s+", "", visible)
+        for sec in sections:
+            for question in sec.get("exercises") or []:
+                answer = re.sub(r"\s+", "", str(question.get("answer") or ""))
+                if len(answer) >= 8 and answer in normalized:
+                    issues.append(("error", "分发检查", "学生正文含完整参考答案，请核对题干、材料和公开来源"))
+                    break
+    for kind, val in deid.scan(visible):
         issues.append(("error", "分发检查", f"发现{kind}（命中值不回显），请检查分发范围"))
     return issues
 
 
 def format_issues(issues) -> str:
     if not issues:
-        return "自检通过：五段齐、练习层次达标、来源非空。"
+        return "当前文档的结构检查通过。"
     lines = []
     for lv, loc, msg in issues:
         tag = "[错误]" if lv == "error" else "[提醒]"
@@ -160,12 +205,50 @@ def format_issues(issues) -> str:
     return "\n".join(lines)
 
 
+def _student_copy(src: dict) -> dict:
+    """Internal provenance is teacher-only unless a distributable citation was supplied."""
+    sections = []
+    for sec in src.get("sections") or []:
+        if sec.get("teacher_only"):
+            continue
+        questions = [{**q, "id": q.get("id", j)} for j, q in enumerate(sec.get("exercises") or [], 1)
+                     if not q.get("teacher_only")]
+        sections.append({**sec, "sources": sec.get("public_sources") or [], "exercises": questions})
+    if not sections:
+        raise ValueError("无可分发的讲义内容")
+    return {**src, "sections": sections, "references": src.get("public_references") or []}
+
+
+def worksheet_lines(sec, student):
+    """Render only the supplied task and questions. Keep identical IDs in both editions."""
+    yield sec["task"], "task"
+    for material in sec.get("materials") or []:
+        yield material, "body"
+    for index, question in enumerate(sec["exercises"], 1):
+        yield f"{question.get('id', index)}. {question['q']}", "question"
+        if student:
+            yield "_" * 82, "blank-first"
+            yield "_" * 82, "blank"
+        else:
+            yield "参考回答　" + str(question["answer"]), "answer"
+
+
+def subtitle(meta, student):
+    fields = [meta.get("course", ""), meta.get("audience", "")]
+    if meta.get("kind") == "worksheet":
+        label = "学生练习单" if student else "教师参考"
+        return "　".join([label, *(x for x in fields if x)])
+    return "｜".join(x for x in fields if x)
+
+
 # ---------- markdown ----------
 def to_markdown(src: dict, student: bool = False) -> str:
+    if student:
+        src = _student_copy(src)
     meta = src.get("meta") or {}
     out: list[str] = []
     out.append(f"# {meta.get('chapter', '')}")
-    sub = "｜".join(x for x in [meta.get("course", ""), meta.get("audience", "")] if x)
+    sub = subtitle(meta, student)
     if sub:
         out.append(f"> {sub}")
     if meta.get("textbook"):
@@ -175,6 +258,12 @@ def to_markdown(src: dict, student: bool = False) -> str:
         no = sec.get("no", "")
         out.append(f"## {no} {sec.get('title', '')}".replace("  ", " "))
         out.append("")
+        if meta.get("kind") == "worksheet":
+            for line, style in worksheet_lines(sec, student):
+                out.extend([line.replace("_", r"\_") if style.startswith("blank") else line, ""])
+            out.extend(sec.get("sources") or [])
+            out.append("")
+            continue
         if sec.get("conclusion"):
             out.append(str(sec["conclusion"]))
             out.append("")
@@ -201,7 +290,7 @@ def to_markdown(src: dict, student: bool = False) -> str:
             out.append("**练一练**")
             out.append("")
             for j, q in enumerate(sec["exercises"], 1):
-                out.append(f"{j}. （{q.get('level', '')}）{q.get('q', '')}")
+                out.append(f"{q.get('id', j)}. （{q.get('level', '')}）{q.get('q', '')}")
                 if not student and q.get("answer"):
                     out.append(f"   - 答案要点：{q['answer']}")
             out.append("")
@@ -327,11 +416,15 @@ def build_docx(src: dict, out_path: str | Path, student: bool = False) -> Path:
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt
 
+    if student:
+        src = _student_copy(src)
     meta = src.get("meta") or {}
     doc = Document()
 
     # 页面与正文样式
     sec0 = doc.sections[0]
+    if meta.get("kind") == "worksheet":
+        sec0.page_width, sec0.page_height = Cm(21), Cm(29.7)
     sec0.top_margin = Cm(MARGIN_TB)
     sec0.bottom_margin = Cm(MARGIN_TB)
     sec0.left_margin = Cm(MARGIN_LR)
@@ -348,11 +441,15 @@ def build_docx(src: dict, out_path: str | Path, student: bool = False) -> Path:
 
     # 封面标题
     _heading(doc, str(meta.get("chapter", "讲义")), SIZE_TITLE, level=1)
-    sub = "｜".join(x for x in [meta.get("course", ""), meta.get("audience", "")] if x)
+    sub = subtitle(meta, student)
     if sub:
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.space_after = Pt(12)
+        if meta.get("kind") == "worksheet":
+            badge, _, rest = sub.partition("　")
+            _set_run_font(p.add_run(badge), SIZE_BODY, bold=True, color="1F4E79")
+            sub = "　" + rest if rest else ""
         _set_run_font(p.add_run(sub), SIZE_NOTE + 1, color="595959")
     if meta.get("textbook"):
         p = doc.add_paragraph()
@@ -364,6 +461,23 @@ def build_docx(src: dict, out_path: str | Path, student: bool = False) -> Path:
         no = str(sec.get("no", "")).strip()
         title = f"{no}　{sec.get('title', '')}".strip()
         _heading(doc, title, SIZE_SECTION, level=2)
+
+        if meta.get("kind") == "worksheet":
+            for line, style in worksheet_lines(sec, student):
+                blank = style.startswith("blank")
+                para = _body_para(doc, line, indent=False, bold=style == "task",
+                                  space_before=9 if style == "question" else 0,
+                                  space_after=5 if style in ("task", "answer") else 0,
+                                  size=SIZE_NOTE if blank else SIZE_BODY,
+                                  keep_next=style in ("task", "question", "blank-first"))
+                # Full justification stretches spaces around room numbers and times.
+                para.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                if blank:
+                    para.paragraph_format.line_spacing = Pt(24)
+                    _set_run_font(para.runs[0], SIZE_NOTE, color="808080")
+            if sec.get("sources"):
+                _body_para(doc, "来源　" + "、".join(sec["sources"]), indent=False, size=SIZE_NOTE)
+            continue
 
         if sec.get("conclusion"):
             _body_para(doc, str(sec["conclusion"]))
@@ -405,7 +519,7 @@ def build_docx(src: dict, out_path: str | Path, student: bool = False) -> Path:
         if sec.get("exercises"):
             _body_para(doc, "练一练", indent=False, bold=True, space_before=8, space_after=3, keep_next=True)
             for j, q in enumerate(sec["exercises"], 1):
-                _body_para(doc, f"{j}.（{q.get('level', '')}）{q.get('q', '')}", indent=False)
+                _body_para(doc, f"{q.get('id', j)}.（{q.get('level', '')}）{q.get('q', '')}", indent=False)
                 if not student and q.get("answer"):
                     p = _body_para(doc, f"答案要点：{q['answer']}", indent=False)
                     p.paragraph_format.left_indent = Cm(0.74)
@@ -455,12 +569,13 @@ def build_docx(src: dict, out_path: str | Path, student: bool = False) -> Path:
     deid.set_docx_props(doc, title=str(meta.get("chapter", "讲义")), category="课程讲义")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(out))
+    with out.open("xb") as stream:
+        doc.save(stream)
     return out
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="讲义源 -> docx/md，带五段结构自检")
+    ap = argparse.ArgumentParser(description="将完整讲义或短练习单输出为 docx/md")
     ap.add_argument("source", help="讲义源 json")
     ap.add_argument("-o", "--out", help="输出 docx 路径")
     ap.add_argument("--md", help="同时导出 markdown")
@@ -474,6 +589,8 @@ def main(argv=None) -> int:
     destinations = [Path(value).resolve() for value in (a.out, a.md) if value]
     if source_key in destinations or len(destinations) != len(set(destinations)):
         ap.error("输出不能覆盖源JSON，DOCX与Markdown也不能使用同一路径")
+    if any(p.exists() for p in destinations) or any(Path(v).is_symlink() for v in (a.out, a.md) if v):
+        ap.error("目标文件已存在，请另存新版，保留已修改的讲义")
 
     src = load(a.source)
     deid.configure(a.redact_name)
@@ -481,22 +598,24 @@ def main(argv=None) -> int:
         table = kp.load(a.kp)
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
-    issues = check(src, table)
-    if a.check or not a.out:
+    issues = check(src, table, student=a.student)
+    worksheet = (src.get("meta") or {}).get("kind") == "worksheet"
+    if a.check or a.strict or worksheet or a.student or not a.out:
         print(format_issues(issues))
-        if a.strict and any(i[0] == "error" for i in issues):
+        if (a.strict or worksheet or a.student) and any(i[0] == "error" for i in issues):
             return 1
-        if not a.out:
+        if not a.out and not a.md:
             return 0
 
     if a.md:
         Path(a.md).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.md).write_text(to_markdown(src, student=a.student), encoding="utf-8")
+        with Path(a.md).open("x", encoding="utf-8") as stream:
+            stream.write(to_markdown(src, student=a.student))
         print(f"markdown: {a.md}")
     if a.out:
         out = build_docx(src, a.out, student=a.student)
         print(f"docx: {out}（{'学生版' if a.student else '教师版'}）")
-        if not (a.check):
+        if not (a.check or a.strict or worksheet or a.student):
             print(format_issues(issues))
 
     if a.strict and any(i[0] == "error" for i in issues):

@@ -32,11 +32,22 @@ class ProjectInstallerTests(unittest.TestCase):
         self.write(self.skill / "SKILL.md", "---\nname: ai-intro-course\nversion: 1.2.0\n---\n# Course\n")
         self.write(self.skill / "references/concepts.md", "Public fictional concepts.\n")
         self.write(self.source / ".codebuddy/agents/unrelated.md", "not part of this installer\n")
+        for skill_id, files in installer.REQUIRED_RESOURCES.items():
+            root = self.skill if skill_id == installer.SKILL_ID else self.source / "addons" / skill_id
+            if root != self.skill:
+                self.write(root / "SKILL.md", f"---\nname: {skill_id}\n---\n")
+            for name in files:
+                self.write(root / name, f"fixture for {skill_id}/{name}\n")
 
-    @staticmethod
-    def write(path: Path, content: str) -> None:
+    def write(self, path: Path, content: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.parent == self.source / ".codebuddy/agents" and not content.startswith("---"):
+            content = (f"---\nname: {path.stem}\nskills: [{installer.agent_skill(path.stem)}]\n---\n"
+                       + content)
         path.write_text(content, encoding="utf-8")
+
+    def local_entry(self):
+        return json.loads((self.target / str(installer.MATERIALS_PATH)).read_bytes())["course_materials_entry"]
 
     def install(self, **kwargs):
         return installer.install_project(self.source, self.target, **kwargs)
@@ -74,7 +85,7 @@ class ProjectInstallerTests(unittest.TestCase):
         installed = self.target / str(installer.SIGNIN_SKILL_ROOT)
         self.assertTrue((installed / "scripts/manage_signin.py").is_file())
         self.assertEqual({p.relative_to(installed).as_posix() for p in installed.rglob('*') if p.is_file()},
-                         {"SKILL.md", "scripts/manage_signin.py", "assets/upstream/LICENSE.txt"})
+                         {"SKILL.md", *installer.REQUIRED_RESOURCES["workbuddy-auto-signin"]})
         self.assertIs(first["account_automation_modified"], False)
         self.assertEqual(self.install()["changed_files"], [])
         (installed / "scripts/manage_signin.py").write_text("my changed script\n", encoding="utf-8")
@@ -83,6 +94,7 @@ class ProjectInstallerTests(unittest.TestCase):
 
     def test_companion_payload_layout_is_supported_and_ambiguous_sources_rejected(self):
         addon = self.source / str(installer.SIGNIN_SKILL_ROOT)
+        (self.source / "addons/workbuddy-auto-signin").rename(addon)
         self.write(addon / "SKILL.md", "---\nname: workbuddy-auto-signin\n---\n# Companion\n")
         self.install()
         self.assertTrue((self.target / str(installer.SIGNIN_SKILL_ROOT) / "SKILL.md").is_file())
@@ -102,7 +114,7 @@ class ProjectInstallerTests(unittest.TestCase):
         result = self.install()
         installed = self.target / str(installer.WEEKLY_SKILL_ROOT)
         self.assertEqual({p.relative_to(installed).as_posix() for p in installed.rglob('*') if p.is_file()},
-                         {"SKILL.md", "assets/weekly-report-template.html", "scripts/fetch_images.py",
+                         {"SKILL.md", *installer.REQUIRED_RESOURCES["ai-frontier-weekly"],
                           "requirements.txt", "assets/schedule-template.json"})
         self.assertIs(result["weekly_schedule_modified"], False)
         self.assertIs(result["publication_modified"], False)
@@ -119,6 +131,7 @@ class ProjectInstallerTests(unittest.TestCase):
 
     def test_weekly_payload_layout_and_both_companions_are_preserved(self):
         for skill_id, root in installer.COMPANION_SKILL_ROOTS.items():
+            (self.source / "addons" / skill_id).rename(self.source / str(root))
             self.write(self.source / str(root) / "SKILL.md", f"---\nname: {skill_id}\n---\n# Companion\n")
         self.install()
         for root in installer.COMPANION_SKILL_ROOTS.values():
@@ -151,7 +164,8 @@ class ProjectInstallerTests(unittest.TestCase):
         first = self.install()
         root = self.target / str(installer.SEMINAR_SKILL_ROOT)
         self.assertEqual({path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()},
-                         {"SKILL.md", "references/facilitation.md", "templates/agenda.md"})
+                         {"SKILL.md", "references/facilitation.md", "templates/agenda.md",
+                          *installer.REQUIRED_RESOURCES["seminar-facilitation"]})
         self.assertTrue((self.target / '.codebuddy/agents/project-seminar-facilitator.md').is_file())
         for flag in ('account_automation_modified', 'weekly_schedule_modified', 'publication_modified'):
             self.assertIs(first[flag], False)
@@ -164,13 +178,17 @@ class ProjectInstallerTests(unittest.TestCase):
 
     def test_existing_five_expert_receipt_upgrades_to_six_without_replacing_lead_or_unrelated_files(self):
         legacy_agents = tuple(name for name in installer.AGENT_IDS if name != 'project-seminar-facilitator')
-        with mock.patch.object(installer, 'AGENT_IDS', legacy_agents):
+        companions = {k: v for k, v in installer.COMPANION_SKILL_ROOTS.items() if k != "seminar-facilitation"}
+        required = {k: v for k, v in installer.REQUIRED_RESOURCES.items() if k != "seminar-facilitation"}
+        with mock.patch.object(installer, 'AGENT_IDS', legacy_agents), \
+                mock.patch.object(installer, 'COMPANION_SKILL_ROOTS', companions), \
+                mock.patch.object(installer, 'REQUIRED_RESOURCES', required):
             self.install(materials_entry='https://example.invalid/teacher-course')
         lead = self.target / '.codebuddy/agents/ai-intro-course-team-lead.md'
         original_lead = lead.read_bytes()
         note = self.target / 'teacher-seminar-notes.md'
         self.write(note, 'Teacher notes remain local.\n')
-        addon = self.source / str(installer.SEMINAR_SKILL_ROOT)
+        addon = self.source / "addons/seminar-facilitation"
         self.write(addon / 'SKILL.md', '---\nname: seminar-facilitation\n---\n# Seminar\n')
         self.write(addon / 'templates/agenda.md', '# Dedicated agenda\n')
         result = self.install()
@@ -178,11 +196,14 @@ class ProjectInstallerTests(unittest.TestCase):
             '.codebuddy/agents/project-seminar-facilitator.md',
             '.codebuddy/skills/seminar-facilitation/SKILL.md',
             '.codebuddy/skills/seminar-facilitation/templates/agenda.md',
+            *(str(installer.SEMINAR_SKILL_ROOT / rel) for rel in
+              installer.REQUIRED_RESOURCES["seminar-facilitation"]),
         })
         self.assertEqual(lead.read_bytes(), original_lead)
         self.assertEqual(note.read_text(encoding='utf-8'), 'Teacher notes remain local.\n')
         receipt = json.loads((self.target / str(installer.RECEIPT_PATH)).read_bytes())
-        self.assertEqual(receipt['materials_entry'], 'https://example.invalid/teacher-course')
+        self.assertNotIn("materials_entry", receipt)
+        self.assertEqual(self.local_entry(), 'https://example.invalid/teacher-course')
         self.assertEqual(self.install()['changed_files'], [])
 
     def test_unowned_seminar_expert_blocks_upgrade_before_any_course_write(self):
@@ -210,7 +231,7 @@ class ProjectInstallerTests(unittest.TestCase):
         self.write(self.skill / "references/new.md", "new content\n")
         outcome = self.install()
         self.assertEqual(outcome["version"], "1.3.0")
-        self.assertEqual(dest.read_text(encoding="utf-8"), "updated owned expert\n")
+        self.assertEqual(dest.read_bytes(), (self.source / relative).read_bytes())
         saved = [self.target / value for value in outcome["backups"] if value.endswith(relative)]
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0].read_bytes(), old)
@@ -278,7 +299,8 @@ class ProjectInstallerTests(unittest.TestCase):
         self.assertEqual(outcome["version"], "1.2.0")
         upgraded = json.loads(receipt_path.read_bytes())
         self.assertEqual(upgraded["mode"], "teacher")
-        self.assertEqual(upgraded["materials_entry"], entry)
+        self.assertNotIn("materials_entry", upgraded)
+        self.assertEqual(self.local_entry(), entry)
         self.assertIn(str(installer.RULE_PATH), outcome["changed_files"])
         self.assertIn("preferred_course_agent: ai-intro-course-team-lead", rule_path.read_text(encoding="utf-8"))
 
@@ -293,13 +315,116 @@ class ProjectInstallerTests(unittest.TestCase):
         self.assertEqual(repeated["changed_files"], [])
         self.assertEqual(rule.read_bytes(), first_rule)
         self.assertEqual(receipt.read_bytes(), first_receipt)
-        self.assertEqual(json.loads(first_receipt)["materials_entry"], entry)
+        self.assertNotIn("materials_entry", json.loads(first_receipt))
+        self.assertEqual(self.local_entry(), entry)
         relative = f".codebuddy/agents/{installer.AGENT_IDS[1]}.md"
         self.write(self.source / relative, "updated expert with retained materials\n")
         updated = self.install()
         self.assertEqual(updated["changed_files"], [relative])
         self.assertEqual(rule.read_bytes(), first_rule)
-        self.assertEqual(json.loads(receipt.read_bytes())["materials_entry"], entry)
+        self.assertNotIn("materials_entry", json.loads(receipt.read_bytes()))
+        self.assertEqual(self.local_entry(), entry)
+
+    def test_incomplete_source_and_wrong_expert_binding_never_write(self):
+        root = self.source / "addons/seminar-facilitation"
+        absent = self.source / "addons/missing"
+        root.rename(absent)
+        with self.assertRaisesRegex(installer.InstallationError, "seminar-facilitation"):
+            self.install()
+        absent.rename(root)
+        required = root / "templates/主持手卡.md"
+        required.write_bytes(b"")
+        with self.assertRaisesRegex(installer.InstallationError, "主持手卡"):
+            self.install()
+        self.write(required, "restored")
+        self.write(self.source / ".codebuddy/agents/project-seminar-facilitator.md",
+                   "---\nname: project-seminar-facilitator\nskills: [ai-intro-course]\n---\n")
+        with self.assertRaisesRegex(installer.InstallationError, "绑定"):
+            self.install()
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_migration_keeps_only_one_copy_and_does_not_print_private_entry(self):
+        entry = "https://example.invalid/private-materials-123"
+        self.install()
+        rule = self.target / str(installer.RULE_PATH)
+        receipt = self.target / str(installer.RECEIPT_PATH)
+        self.write(rule, "course_mode: teacher\ncourse_materials_entry: " + json.dumps(entry))
+        legacy = json.loads(receipt.read_bytes())
+        legacy["materials_entry"] = entry
+        legacy["files"][str(installer.RULE_PATH)] = installer.digest(rule.read_bytes())
+        self.write(receipt, json.dumps(legacy))
+        self.assertTrue(self.install(dry_run=True)["legacy_materials_detected"])
+        self.assertFalse((self.target / str(installer.MATERIALS_PATH)).exists())
+        result = self.install()
+        self.assertTrue(result["legacy_materials_detected"])
+        self.assertNotIn(entry, json.dumps(result))
+        self.assertEqual(self.local_entry(), entry)
+        self.assertEqual([p.relative_to(self.target).as_posix() for p in self.target.rglob("*")
+                          if p.is_file() and entry.encode() in p.read_bytes()], [str(installer.MATERIALS_PATH)])
+        self.assertEqual((self.target / str(installer.PRIVATE_IGNORE)).read_bytes(), installer.IGNORE_BYTES)
+        self.assertEqual(self.install()["changed_files"], [])
+        self.install(materials_entry="https://example.invalid/alternate")
+        self.assertFalse(any(entry.encode() in p.read_bytes() for p in self.target.rglob("*") if p.is_file()))
+
+    def test_checkout_name_does_not_imply_packaged_payload_and_mixed_skill_is_rejected(self):
+        renamed = self.root / "course-suite"
+        self.source.rename(renamed)
+        self.source = renamed
+        self.assertEqual(self.install(dry_run=True)["integrity"], "source_layout_checked")
+        guide = renamed / ".codebuddy/skills/ai-intro-course/references/concepts.md"
+        self.write(guide, "[缺失流程](../workflows/unavailable.md#section)")
+        with self.assertRaisesRegex(installer.InstallationError, "unavailable.md"):
+            self.install()
+        self.write(guide, "See [workflow](../workflows/course-evidence.md) for the next step.")
+        self.assertEqual(self.install(dry_run=True)["status"], "dry_run")
+        for content in ("---\nname: ai-course-handout\nversion: 0.9.0\n---\n",
+                        "---\nname: unrelated\n---\nname: ai-course-handout\n",
+                        "---\nname: ai-course-handout\n"):
+            with self.subTest(content=content):
+                self.write(renamed / "addons/ai-course-handout/SKILL.md", content)
+                with self.assertRaises(installer.InstallationError):
+                    self.install()
+                self.assertEqual(list(self.target.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows directory junctions")
+    def test_windows_directory_junctions_are_refused_in_source_and_target(self):
+        import _winapi
+        outside = self.root / "other"
+        self.write(outside / "intact.md", "unrelated")
+        for link in (self.skill / "references/extra", self.target / ".codebuddy"):
+            with self.subTest(link=link):
+                _winapi.CreateJunction(str(outside), str(link))
+                try:
+                    with self.assertRaises(installer.InstallationError):
+                        self.install()
+                    self.assertEqual([p.name for p in outside.iterdir()], ["intact.md"])
+                    self.assertEqual((outside / "intact.md").read_text(encoding="utf-8"), "unrelated")
+                finally:
+                    # Remove just the temporary junction, never its target contents.
+                    link.rmdir()
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_private_ignore_conflict_and_bad_input_fail_before_writing(self):
+        for value in ["", "https://example.invalid/\nother"]:
+            with self.assertRaises(installer.InstallationError):
+                self.install(materials_entry=value)
+        ignore = self.target / str(installer.PRIVATE_IGNORE)
+        self.write(ignore, "!*.json\n")
+        with self.assertRaises(installer.InstallationConflict):
+            self.install(materials_entry="https://example.invalid/books")
+        self.assertEqual(ignore.read_bytes().strip(), b"!*.json")
+        self.assertFalse((self.target / str(installer.RECEIPT_PATH)).exists())
+
+    def test_stdin_private_entry_is_not_printed(self):
+        entry = "https://example.invalid/sample-entry"
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--source-root", str(self.source),
+                               "--target", str(self.target), "--materials-stdin"],
+                              input=entry + "\n", capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn(entry, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["materials_configured"])
+        self.assertFalse(json.loads(proc.stdout)["materials_retrieval_verified"])
+        self.assertEqual(self.local_entry(), entry)
 
     def test_non_teacher_api_request_is_rejected_without_writes(self):
         with self.assertRaises(installer.InstallationError):

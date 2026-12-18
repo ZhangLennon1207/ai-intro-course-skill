@@ -22,6 +22,18 @@
 
 ## 覆盖与顺序
 
+### 与讲义共用的字段
+
+在 `meta` 里分别写 `course`、`unit`、`chapter`、`audience`、`source`。页面可保留 `source`、`kp_ids`，回问有现成题号时沿用 `id`。双栏内容用 `left.head`、`left.items`、`right.head`、`right.items`，表格用 `table.header` 和 `table.rows`，小结用 `cards[].text`。讲义转换会记录相关页号，转场页只用于分节。每个知识点都要有足够的正文，转换后复核图表和材料。
+
+投屏和学生文件都省略 `teacher_only: true` 与 `hidden: true` 的页面。投屏保留 `answer_only: true` 的讲评页，学生文件省略。单独给一页加“教师专用”标题无法代替这些标记。
+
+一题只写一次，见下面的示例。教师备课稿可以显示 `hint`。投屏时先展示题干和 `classroom_hint`，没有投屏提示时沿用 `student_hint`，再翻页给出 `answer`。学生文件只带 `student_hint`。两处公开提示都可留空。只有教师能看到的内容请放在单独保存的备课稿中，不能把带备注的投屏文件发给学生。
+
+```json
+{"type":"recall","id":"Q2","title":"公告没写截止日期，能直接填本周五吗？","hint":"关注没有证据的判断。","classroom_hint":"请同桌指出能支持判断的原句。","student_hint":"写出你还需要核实的信息。","answer":"不能。需先向发布方确认日期，再补入公告。"}
+```
+
 `coverage`列本次需要覆盖的内容，可用字符串或`{"key":"名称","alias":["别名"]}`；`covers`只写该页实际主讲的点，不把顺带提及当作完整覆盖。同一点跨两页可在两页声明。`spine`、`recall`等辅助页的`covers`可留空，避免扰乱主讲顺序。
 
 `coverage_check.py`只检查声明与实际内容的可匹配程度。清单自身漏了知识点，覆盖率也可能很高；必须先对照真实大纲或本次任务确定清单。图像文字、同义改写和公式会影响机器匹配，疑似项应逐一核查，不直接判漏讲或捏造页码。

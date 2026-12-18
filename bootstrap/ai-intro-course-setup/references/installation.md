@@ -6,6 +6,8 @@
 
 收到setup安装包时，路径从安装Skill目录解析。先读 `assets/install-plan.json`，再核对实际文件；清单中的版本和路径为准。
 
+先检查六位专家的技能绑定、实际载荷与 `file_hashes`、内嵌 ZIP 与清单摘要。已知本地项目目录且有 Python 时可先运行下方 `--dry-run`。只有平台工具时用现有文件读取和摘要工具核对，无法核对的项注明未验证。发现缺件或摘要不符时停止该安装，保留现有项目，指出需重新取得的文件。不能用半套材料登记缺少技能的专家。
+
 | 位置 | 内容 |
 | --- | --- |
 | `assets/course-suite/.codebuddy/agents/` | 六个原生专家定义 |
@@ -32,7 +34,7 @@
 5. **关联教师项目。** 自动关联专家团或主管与教师助手。用户另选其他成员时按其要求处理，不强制全选。只有用户要求时才新建项目。保留原专家、技能、连接器和指令，使用增量操作；教师指令只更新本套件受管区段，不整体覆盖项目。
 6. **关联资料并读正文。** 使用用户提供或项目已有的有权入口，平台支持时自动关联空间/文档并读一份相关正文。未给入口可先完成安装；不能虚构URL、遍历题库测试安装，或把“关联成功”和目录读取当正文检索通过。
 7. **安装签到附加Skill。** 按清单 `companion_skills` 安装完整 `workbuddy-auto-signin`，需要ZIP时使用对应archive与哈希；独立登记，不给五位教师专家增加签到职责或默认绑定。源码位置为 `addons/workbuddy-auto-signin/`，分发载荷位置见表。缺少原生工具时，本地课程安装器会一并复制其项目Skill文件，仍须区分文件部署与平台登记。
-8. **按选择开启后台功能。** 先读取附加Skill的 `SKILL.md` 与 `references/usage.md`。说明它会读取本机WorkBuddy登录态，每天签到并运行成长中心，自动使用已有补登卡、抽奖机会和能量。用户此次已明确要求同时开启完整功能则直接继续；仅课程安装或文件下载请求不能作为账号操作授权，可用一次简短选择补齐。用户已明确拒绝或暂不开启时不再询问，保留现有后台配置；“先不开启”也不等于要求卸载旧任务。未开启或依赖缺失不妨碍课程安装完成。
+8. **只有明确要求开启后台功能才执行这一步。** 读取附加 Skill 的 `SKILL.md` 与 `references/usage.md`。说明它会读取本机 WorkBuddy 登录态，每天签到并运行成长中心，自动使用已有补登卡、抽奖机会和能量。用户已明确要求开启完整功能时按说明继续。仅要求课程安装、文件下载或暂不开启时保留现有任务，不追问。缺少后台功能的依赖不妨碍课程安装完成。
 9. **安装并关联周报。** 同样按清单安装完整 `ai-frontier-weekly`，关联教师项目，不给五位专家增加固定绑定。HTML模板、两份脚本、可选Pillow依赖、信源规则、历史格式样稿和定时提示材料都要完整；脚本与模板从真实Skill目录解析。教师没有自定义信源也可使用内置规则，已有信源和历史保留。
 10. **按请求配置周报定时。** 用户明确提出周期生成时，读取该Skill的 `references/workbuddy-setup.md`、清单schedule_template与task_prompt，再用当前真实WorkBuddy原生定时管理能力创建或更新一项项目任务。未给时间且已有配置无法推断时只补齐时间，已明确给出的不重复问。回读真实ID、时间、项目与Skill关联及下一次执行；模板JSON不是平台API。普通安装不创建周报任务、不生成本期新闻、不公开发布、不外发消息，升级不改变原有时间和范围。
 11. **安装五项制作能力。** 按清单完整登记并关联 `ai-course-slides`、`ai-course-handout`、`ai-course-assessment`、`ai-course-analytics`、`ai-course-visual`。不新增同名专家，五位专家仍绑定共享入口，由主笔按需加载制作Skill。回读真实ID、版本与项目关联；文件复制不能替代登记。只有本次明确要产出文件或分析数据时才执行生成器，安装检查不使用教师真实成绩或题库。
@@ -57,7 +59,9 @@
 python scripts/install_project.py --source-root assets/course-suite --target "实际项目目录" --dry-run
 ```
 
-检查后，在此次安装授权范围内去掉 `--dry-run` 执行，无需选择模式。有明确资料入口时加 `--materials-entry "有权入口"`；升级省略入口会保留原值。没有Python或文件权限时只报告具体缺口，不自动安装环境或改安全设置。
+检查后，在此次安装授权范围内去掉 `--dry-run` 执行，无需选择模式。优先使用项目关联的资料。教师要求另存本地入口时，用 `--materials-stdin` 从标准输入传入单行地址，不在普通规则或回执中重复地址。省略入口会保留旧值。没有Python或文件权限时只报告具体缺口，不自动安装环境或改安全设置。
+
+本地入口使用 `.codebuddy/private/ai-intro-course/materials.local.json` 中的 `course_materials_entry`。私有目录中的忽略规则不能保护以前已经跟踪或备份的文件。`materials_configured` 只表示本地记录存在。读过项目资料正文后才反馈文件名、小节或页码与一句话概括，区分从项目检索与本次附件取得的内容。无需把内部链接、学生数据或题库片段写进交接结果。
 
 安装器核对所有受管文件，保护用户修改并保留更新备份。写入失败时按实际恢复结果处理；返回 `recovery_required` 时报告路径与备份，不强行覆盖现状。完成后回读 `.codebuddy/ai-intro-course-installation.json` 和实际文件。原生文件工具可替代脚本，但必须遵循同样的归属、冲突与回读规则。
 
@@ -80,7 +84,7 @@ python scripts/install_project.py --source-root assets/course-suite --target "�
 
 ```json
 {
-  "suite_version": "1.6.0",
+  "suite_version": "1.6.1",
   "status": "partial",
   "registered_resources": [],
   "registry_verified": false,

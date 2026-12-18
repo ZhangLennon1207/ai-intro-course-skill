@@ -5,7 +5,7 @@ display_name_en: Introduction to AI Teaching Assistant
 description: 面向《人工智能概论》任课教师的教学技能。基于课程资料完成备课、课堂活动、PPT提纲、实验设计、命题评价、专业案例和课堂答疑准备，在WorkBuddy教师项目中使用。
 description_zh: 教师通过一个入口调用课程资料和专家方法，完成备课、命题、案例与课堂答疑准备。
 description_en: Help AI course teachers prepare lessons, experiments, assessments, cases, and classroom explanations using authorized course materials.
-version: 1.6.0
+version: 1.6.1
 author: 人工智能概论课程组
 examples_zh:
   - 结合课程资料，为经管和文法类学生设计单元7的90分钟课程。
@@ -39,7 +39,13 @@ examples_en:
 
 课程资料优先使用任务附件、当前项目已关联的空间，以及教师提供的资料入口。项目尚未填写专用配置不妨碍备课；能用现有材料完成就继续，只补问影响成品的具体信息。
 
-根据实际账号和工具权限使用资料。可以为教师编写答案、评分标准和讲解，不因缺少身份标签而切换角色或拒绝正常工作。无权资料不能代取，题库与内部产物保存在教师范围；需要分享或正式修改时按 [资料与输出规则](references/evidence-policy.md) 执行。
+根据实际账号和工具权限使用资料。可以为教师编写答案、评分标准和讲解，不因缺少身份标签而切换角色或拒绝正常工作。无权资料不能代取，题库与内部产物保存在教师范围。需要分享或正式修改时按 [资料与输出规则](references/evidence-policy.md) 执行。
+
+## 继续上一轮备课
+
+教师说“换个例子”“保留其他环节”或“用刚才那版做成文件”时，先读教师指定的稿件或本次对话中最后确认的版本。沿用已确认的对象、时长和分组。仅改受影响的材料、问题、参考答案和来源，逐项核对各段时间，保留教师原稿。用新稿做附件时，检查题号与参考答案一一对应，删除旧案例残留。多个版本确实无法区分时，只问应采用哪份。
+
+只要课堂练习单，就给学生能独立完成的任务、原文、问题和答题空间。要讲评时，使用[成品制作说明](references/production-skills.md)分别处理投屏页、学生用纸和教师答案。只交教师点名要的文件。
 
 ## 按需组织专家工作
 

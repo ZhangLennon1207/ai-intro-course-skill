@@ -133,27 +133,32 @@ def parse_coverage(raw):
             items.append({"no": i, "key": it, "alias": [], "pinned": []})
         elif isinstance(it, dict):
             key = it.get("key") or it.get("name") or it.get("k") or ""
+            aliases = it.get("alias") or []
             items.append({"no": i, "key": key,
-                          "alias": list(it.get("alias") or []),
+                          "alias": [aliases] if isinstance(aliases, str) else list(aliases),
                           "pinned": list(it.get("pages") or it.get("pinned") or [])})
     return [it for it in items if it["key"]]
 
 
 def resolve_covers(slides, items, matcher):
     """把 slide.covers 里的名字/序号翻成知识点编号；返回 (映射, 虚标列表)。"""
-    by_key = {norm(it["key"]): it["no"] for it in items}
+    by_key = {}
+    for it in items:
+        for key in [it["key"], *it["alias"]]:
+            if by_key.setdefault(norm(key), it["no"]) != it["no"]:
+                raise ValueError(f"多个知识点共用名称或别名 {key}，请先核对")
     claims = {it["no"]: [] for it in items}
     bogus = []
     for idx, sp in enumerate(slides, 1):
         for c in sp.get("covers") or []:
             no = None
-            if isinstance(c, int) and 1 <= c <= len(items):
+            if isinstance(c, int) and c in claims:
                 no = c
             else:
-                cs = norm(c)
+                cs = norm(c.get("key") or c.get("name") or c.get("k")) if isinstance(c, dict) else norm(c)
                 if cs in by_key:
                     no = by_key[cs]
-                elif cs.isdigit() and 1 <= int(cs) <= len(items):
+                elif cs.isdecimal() and int(cs) in claims:
                     no = int(cs)
                 else:
                     # 名字写得近似也认：挑离子串最像的那个
@@ -170,8 +175,11 @@ def resolve_covers(slides, items, matcher):
 # ---------------------------------------------------------------- 主检查
 
 def check(storyboard_path, pptx_path=None, md_path=None, strict=False, quiet=False):
-    with open(storyboard_path, encoding="utf-8") as f:
-        sb = json.load(f)
+    if isinstance(storyboard_path, dict):
+        sb = storyboard_path
+    else:
+        with open(storyboard_path, encoding="utf-8") as f:
+            sb = json.load(f)
     slides = sb.get("slides") or []
     items = parse_coverage(sb.get("coverage"))
     if not items:

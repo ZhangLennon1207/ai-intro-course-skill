@@ -5,7 +5,7 @@ display_name_en: WorkBuddy Sign-in and Growth Automation
 description: 当用户要求安装、检查或卸载本机WorkBuddy自动签到与成长中心定时任务时使用。基于固定版本的88lin/workbuddy-auto-signin，在Windows当前用户下配置后台任务。
 description_zh: 快捷配置本机自动签到和成长中心，检查定时任务并支持卸载。
 description_en: Install, inspect, or remove current-user Windows tasks for the pinned WorkBuddy sign-in and growth add-on.
-version: 1.6.0
+version: 1.6.1
 author: 人工智能概论课程组；上游脚本88lin（MIT）
 examples_zh:
   - 同时安装自动签到与成长中心，按说明配置后台任务。
@@ -22,7 +22,7 @@ examples_en:
 
 先读[安装与停用说明](references/usage.md)。本包带有固定提交的上游源码、MIT许可和SHA-256清单，不下载或执行动态main分支。它需要已登录的WorkBuddy和现有Python，不是WorkBuddy官方功能。
 
-开启前，用一句话告知：后台运行将读取本机WorkBuddy登录态，每天签到并处理成长中心，包含使用补登卡、抽奖机会和能量。用户已明确要求同时开启这些功能时直接执行；只要求安装教师课程或只下载文件时，不据此开启账号操作，可简短询问是否一并开启。授权不沿用到其他使用者或其他电脑。
+只要求安装课程、安装技能或下载文件时，保留现有后台设置，不追问是否开启签到，也不读取登录态。用户明确要求同时开启自动签到与成长中心时，先用一句话说明后台操作会读取本机 WorkBuddy 登录态，并可能使用补登卡、抽奖机会和能量，再按本次授权执行。授权只适用于本次指定的电脑和使用者。
 
 在此Skill目录运行 `python scripts/manage_signin.py plan`，查看锁定版本、预期哈希和运行范围；安装时才实际校验文件与依赖。按用户意图执行：
 

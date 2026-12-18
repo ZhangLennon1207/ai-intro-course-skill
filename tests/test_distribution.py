@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import ast
 import csv
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -27,7 +28,7 @@ PRODUCTION_SCRIPTS = {
     'ai-course-analytics': {'grade.py', 'charts.py', 'merge_scores.py'},
     'ai-course-visual': {'build_figures.py'},
 }
-LOCAL_HELPERS = {'deid', 'kp', 'envcheck', 'coverage_check', 'font_check',
+LOCAL_HELPERS = {'deid', 'kp', 'envcheck', 'coverage_check', 'font_check', 'deck_editions',
                  'voice_check', 'inspect_template', 'fetch_textbook', 'build_figures'}
 
 # A delivered file installer may read companion sources, but must not execute
@@ -56,6 +57,135 @@ def guarded_command(installer: Path, payload: Path, target: Path) -> list[str]:
 
 
 class DistributionTests(unittest.TestCase):
+    @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ("pptx", "docx", "lxml")),
+                         "Requires the course file generator dependencies")
+    def test_installed_worksheet_and_projection_keep_questions_and_separate_answers(self):
+        """Exercise the shipped programs in a project with no access to source-tree helpers."""
+        version = json.loads((ROOT / "packaging/plugin.json").read_bytes())["version"]
+        with tempfile.TemporaryDirectory(prefix="course-classroom-") as tmp:
+            stage = Path(tmp)
+            project = stage / "课堂试用"
+            project.mkdir()
+            with zipfile.ZipFile(ROOT / "dist" / f"ai-intro-course-setup-{version}.zip") as package:
+                package.extractall(stage)
+            setup = stage / "ai-intro-course-setup"
+            proc = subprocess.run(guarded_command(setup / "scripts/install_project.py",
+                                  setup / "assets/course-suite", project),
+                                  cwd=project, text=True, capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["integrity"], "package_hashes_verified")
+            skills = project / ".codebuddy/skills"
+            handout = skills / "ai-course-handout"
+            deck = skills / "ai-course-slides/scripts/build_deck.py"
+            source = handout / "assets/sample-worksheet.json"
+            original = source.read_bytes()
+            worksheet = json.loads(original)
+            section = worksheet["sections"][0]
+            questions = section["exercises"]
+            section["exercises"][0]["q"] = "只订阅人工智能主题，为什么会收到园艺书的提醒？"
+            section["exercises"][1]["q"] = "相关的新书没有发出提醒，工具错在哪里？"
+            worksheet_path = project / "本次练习.json"
+            worksheet_path.write_text(json.dumps(worksheet, ensure_ascii=False), encoding="utf-8")
+            story = project / "本次活动.json"
+            story.write_text(json.dumps({
+                "meta": {"course": worksheet["meta"]["course"], "mode": "D"},
+                "slides": [{"type": "cover", "title": section["title"]},
+                           *[{"type": "recall", "title": q["q"], "id": q["id"],
+                              "answer": q["answer"], "note": "PRIVATE-ARCHIVE",
+                              "hint": "PRIVATE-HINT"} for q in questions],
+                           {"type": "end", "title": "写下判断依据"}]
+            }, ensure_ascii=False), encoding="utf-8")
+
+            def run(script, *args):
+                result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), *map(str, args)],
+                                        cwd=project, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            for filename, flag in (("课堂.pptx", "--classroom"), ("学生.pptx", "--student")):
+                run(deck, story, filename, flag, "--strict")
+            for filename, flags in (("答案.docx", []), ("练习.docx", ["--student"])):
+                run(handout / "scripts/build_handout.py", worksheet_path, "-o", filename, "--strict", *flags)
+            draft = project / "讲义骨架.json"
+            run(handout / "scripts/from_slides.py", story, "-o", draft)
+            extracted = [q for sec in json.loads(draft.read_bytes())["sections"] for q in sec["exercises"]]
+            self.assertEqual([(q["id"], q["q"], q["answer"]) for q in extracted],
+                             [(q["id"], q["q"], q["answer"]) for q in questions])
+
+            def contents(name):
+                with zipfile.ZipFile(project / name) as package:
+                    self.assertIsNone(package.testzip())
+                    return b"\n".join(package.read(n) for n in package.namelist() if n.endswith(".xml"))
+
+            self.assertEqual(source.read_bytes(), original)
+            teacher = contents("答案.docx")
+            student = contents("练习.docx")
+            student_ppt = contents("学生.pptx")
+            self.assertIn(section["materials"][0].encode(), student)
+            self.assertNotIn(b"PRIVATE-", student_ppt)
+            with zipfile.ZipFile(project / "课堂.pptx") as projection:
+                for i, q in enumerate(questions):
+                    question_page = projection.read(f"ppt/slides/slide{2 + i * 2}.xml")
+                    solution_page = projection.read(f"ppt/slides/slide{3 + i * 2}.xml")
+                    answer = q["answer"].encode()
+                    self.assertIn(q["q"].encode(), question_page)
+                    self.assertIn(q["q"].encode(), student_ppt)
+                    self.assertIn(q["q"].encode(), student)
+                    self.assertNotIn(b"PRIVATE-HINT", question_page)
+                    self.assertIn(answer, teacher)
+                    self.assertNotIn(answer, student)
+                    self.assertNotIn(answer, student_ppt)
+                    self.assertNotIn(answer, question_page)
+                    self.assertIn(answer, solution_page)
+
+    def test_setup_rejects_incomplete_or_modified_payload_without_writing_project(self):
+        version = json.loads((ROOT / "packaging/plugin.json").read_bytes())["version"]
+        path = ROOT / "dist" / f"ai-intro-course-setup-{version}.zip"
+        with tempfile.TemporaryDirectory(prefix="incomplete-setup-") as tmp:
+            stage = Path(tmp)
+            project = stage / "project"
+            project.mkdir()
+            with zipfile.ZipFile(path) as package:
+                package.extractall(stage)
+            setup = stage / "ai-intro-course-setup"
+            manifest = setup / "assets/install-plan.json"
+            plan = json.loads(manifest.read_bytes())
+            payload = setup / plan["payload_root"]
+            command = guarded_command(setup / plan["local_installer"], payload, project)
+            seminar = payload / ".codebuddy/skills/seminar-facilitation"
+            def altered(group, **changes):
+                current = json.loads(manifest.read_bytes())
+                current[group][0].update(changes)
+                return json.dumps(current).encode()
+            invalid = [
+                (seminar, None),
+                (seminar / "references/控场话术.md", b"altered test reference"),
+                (setup / plan["artifacts"]["native_team_archive"], b"partial ZIP"),
+                (manifest, altered("experts", role="member")),
+                (manifest, altered("experts", sha256="0" * 64)),
+                (manifest, altered("companion_skills", enable_background_by_default=True)),
+                (manifest, altered("companion_skills", archive=plan["companion_skills"][1]["archive"],
+                                   sha256=plan["companion_skills"][1]["sha256"])),
+                (manifest, b"{}"), (manifest, None),
+            ]
+            for item, changed in invalid:
+                with self.subTest(item=item, change=hashlib.sha256(changed or b"").hexdigest()[:8]):
+                    held = stage / "held"
+                    prior = item.read_bytes() if changed is not None else None
+                    if changed is None:
+                        item.rename(held)
+                    else:
+                        item.write_bytes(changed)
+                    try:
+                        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+                        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                        self.assertEqual(json.loads(proc.stdout)["status"], "blocked")
+                        self.assertEqual(list(project.iterdir()), [])
+                    finally:
+                        if changed is None:
+                            held.rename(item)
+                        else:
+                            item.write_bytes(prior)
+
     def test_delivered_payload_installs_and_repeats_without_registration_claims(self):
         skill = (ROOT / '.codebuddy/skills/ai-intro-course/SKILL.md').read_text(encoding='utf-8')
         version = re.search(r'^version:\s*(\d+\.\d+\.\d+)\s*$', skill, re.M)[1]
@@ -152,6 +282,9 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
             result = json.loads(second.stdout)
             self.assertEqual(result['status'], 'filesystem_installed')
+            self.assertEqual(result["integrity"], "package_hashes_verified")
+            self.assertEqual((result["expert_count"], result["skill_count"]), (6, 9))
+            self.assertFalse(result["materials_retrieval_verified"])
             self.assertIs(result['account_automation_modified'], False)
             self.assertIs(result['weekly_schedule_modified'], False)
             self.assertIs(result['publication_modified'], False)

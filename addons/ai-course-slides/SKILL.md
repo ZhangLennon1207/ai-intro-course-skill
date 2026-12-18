@@ -5,7 +5,7 @@ display_name_en: Course Slide Production
 description: 将已核对的教材、教师课件或教学内容制作成实际可编辑PPTX时使用。支持教师模板分析、故事板、覆盖核对、讲稿和图片渲染检查；仅需教案或PPT提纲时仍由教师助手完成。
 description_zh: 从课程依据生成可编辑PPTX，保留教师模板并检查内容覆盖与版式。
 description_en: Build editable teaching PowerPoint files from verified material, preserving supplied templates and checking declared coverage.
-version: 1.6.0
+version: 1.6.1
 author: 人工智能概论课程组
 ---
 
@@ -23,8 +23,16 @@ author: 人工智能概论课程组
 
 ```text
 python "<SKILL_DIR>/scripts/envcheck.py"
-python "<SKILL_DIR>/scripts/build_deck.py" "outputs/storyboard.json" "outputs/课程课件.pptx" --check --strict
+python "<SKILL_DIR>/scripts/build_deck.py" "outputs/v01/故事板.json" "outputs/v01/教师备课.pptx" --strict
+python "<SKILL_DIR>/scripts/build_deck.py" "outputs/v01/故事板.json" "outputs/v01/课堂投屏.pptx" --classroom --strict
+python "<SKILL_DIR>/scripts/build_deck.py" "outputs/v01/故事板.json" "outputs/v01/学生分发.pptx" --student --strict
 ```
+
+按请求只运行所需命令。未指定用途时按教师内部稿处理。上课投屏用 `--classroom`，回问先显示问题，翻页后显示参考答案。学生课前稿用 `--student`，从同一份故事板重新制作，保留原教师文件。两种参数不同时用，文件存在时换一个版本目录。
+
+提问页的 `classroom_hint` 只放学生作答前可以听到的提示。留空时使用 `student_hint`，不会沿用教师的 `hint`。若讲评内容太长放不下，投屏页只保留关键判断和依据，完整推导写进教师稿。改好后重新生成，再检查问题与讲评是否配对。
+
+只给教师看的整页用 `teacher_only: true`。单独的讲评页用 `answer_only: true`。答案放在回问页的 `answer`，教师提示放在 `note`，可分发提示才写进 `student_hint`。不要把答案直接写入学生可见的正文、插图或母版。隐藏页也不能存放保密信息。学生稿中的备注、讲评页、已知答案和文档属性会接受程序检查，还需逐页核对图片、短答案、改写后的内容和母版。检查失败查明原因后重做，不把未通过检查的草稿交给学生。
 
 有教师PPTX时先运行 `inspect_template.py 原件.pptx -o outputs/profile.json --assets outputs/template-assets`，再给生成器加 `--template 原件.pptx --profile outputs/profile.json`。原件只读，不覆盖。没有完整原件时不宣称母版、动画及字体已经保真。
 
